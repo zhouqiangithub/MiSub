@@ -211,33 +211,6 @@ export function normalizeExternalTemplateConfigUrl(input) {
     }
 }
 
-function isMeowxIosAgent(userAgent) {
-    // 单独的 mihomo 或 Darwin 也可能来自安卓或桌面客户端。
-    return /\b(?:meowx|mmwx)\b|妙妙屋X/i.test(userAgent) &&
-        /\b(?:ios|ipados|iphone|ipad)(?:\b|\d)/i.test(userAgent);
-}
-
-function isAutoClientTemplate(configUrl) {
-    if (!configUrl) return false;
-    try {
-        const parsed = new URL(configUrl);
-        return /^https?:$/.test(parsed.protocol) && parsed.searchParams.get('client') === 'auto';
-    } catch {
-        return false;
-    }
-}
-
-function applyAutoTemplateClient(configUrl, target, userAgent) {
-    if (!isAutoClientTemplate(configUrl)) return configUrl;
-    const usePreset = /^(?:clash|clashmeta)$/i.test(target) && isMeowxIosAgent(userAgent);
-    // 只消费模板上的 client=auto；其余查询参数保持原始编码，包括无等号的开关。
-    return configUrl.replace(/\?([^#]*)/, (_, query) => {
-        const parts = query.split('&').filter(part => !new URLSearchParams('?' + part).has('client'));
-        if (usePreset) parts.push('client=meowx');
-        return parts.length ? `?${parts.join('&')}` : '';
-    });
-}
-
 export function normalizeSubconverterBackend(input, fallback = DEFAULT_SUBCONVERTER_BACKEND) {
     let backend = String(input || fallback || DEFAULT_SUBCONVERTER_BACKEND).trim();
 
@@ -321,7 +294,7 @@ export function buildExternalSubconverterUrl({
 
     const externalTemplateConfigUrl = resolveExternalTemplateConfigUrl(templateSource);
     if (externalTemplateConfigUrl) {
-        let configUrl = applyAutoTemplateClient(externalTemplateConfigUrl, targetBase || 'clash', userAgent);
+        let configUrl = externalTemplateConfigUrl;
 
         // 只转发允许的模板选项，避免将订阅令牌等参数泄露给模板服务。
         const rawDnsReuse = params.get('dns_reuse') ?? params.get('dns-reuse');
@@ -570,6 +543,8 @@ export async function handleMisubRequest(context) {
         targetMisubs = allMisubs.filter(s => s.enabled);
     }
 
+    // 使用统一的确定目标格式的方法（此方法中包含了处理各类客户端如 Surge 等对应版本的最新支持规则）
+    let targetFormat = determineTargetFormat(userAgentHeader, url.searchParams);
 
     // [Access Log] Record access log and stats if enabled
     if (!url.searchParams.has('callback_token') && !shouldSkipLogging && config.enableAccessLog) {
@@ -621,10 +596,6 @@ export async function handleMisubRequest(context) {
         ? resolveTemplateUrl(currentProfile.transformConfigMode, currentProfile.transformConfig, globalTemplateUrl)
         : globalTemplateUrl;
     const templateSource = resolveTemplateSource(templateUrl);
-    // 有的 MeowX UA 不含 mihomo；仅对启用自动预设的外部模板提示格式，显式 target 仍优先。
-    const useMeowxFormatHint = isExternalMode && templateSource.kind === 'remote' &&
-        isMeowxIosAgent(userAgentHeader) && isAutoClientTemplate(templateSource.value);
-    const targetFormat = determineTargetFormat(useMeowxFormatHint ? 'mihomo' : userAgentHeader, url.searchParams);
 
     // [逻辑统一] 规则等级：URL 参数 > 订阅组设置 > 全局设置 > 默认值 (std)
     // [重要变更] 如果使用了远程自定义配置 (templateSource.kind === 'remote')，则完全禁用内置等级 (强制为 none)
@@ -921,7 +892,6 @@ export async function handleMisubRequest(context) {
             headers: {
                 'Location': externalUrl.toString(),
                 'Cache-Control': 'no-store, no-cache',
-                'Vary': 'User-Agent',
                 'X-MiSub-Mode': externalRedirectMode,
                 ...(templateSource.kind === 'builtin' ? { 'X-MiSub-Template-Warning': 'external-engine-ignores-builtin-template' } : {})
             }
